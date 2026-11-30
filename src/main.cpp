@@ -62,35 +62,53 @@ static const uint32_t T_control_micro = (uint32_t)(T_control * 1.e6F); // Contro
 /* BOARD POWER CONVERSION STATE VARIABLES */
 static bool power_enable = false; // Power conversion state of the leg (PWM activation state)
 static float32_t duty_a, duty_b, duty_c; // three-phase PWM duty cycle (phases a, b, c)
-static int8_t supply_a, supply_b, supply_c; // supply states of leg a, b, c
 
-const uint8_t PGPIO=41; // Pin used as GPIO (e.g. for external scope trigger, Pin 41=PB10)
-
-/* INVERTER SIX-STEP SUPPLY VARIABLES */
-float32_t Vi_ref = 0; // Inverter voltage amplitude reference (V)
+float32_t Vi_ref = 0.0; // Inverter voltage amplitude reference (V)
 const float32_t VI_STEP = 0.5; // Inverter voltage increment/decrement step (V)
-
-static bool auto_commute = false; // Automatically commute leg states based on Hall sensor sectors
-
-// Auto commute supply maps: TO BE MODIFIED! (to have auto_commute=true work)
-const int8_t supply_map_a[] = {+1, +1, +1, +1, +1, +1}; // supply state of leg a, function of motor_angle_sector
-const int8_t supply_map_b[] = { 0,  0,  0,  0,  0,  0}; // supply state of leg b, function of motor_angle_sector
-const int8_t supply_map_c[] = {-1, -1, -1, -1, -1, -1}; // supply state of leg c, function of motor_angle_sector
 
 /* Possible modes for the OwnTech board */
 enum serial_interface_menu_mode
 {
-	IDLE_MODE = 0,
-	POWER_MODE
+	IDLE_MODE = 0, // Idle mode: PWM disabled
+	POWER_MODE     // Power mode: PWM enabled
 };
 
 uint8_t mode = IDLE_MODE; // Currently user-requested mode
 
+/* INVERTER SIX-STEP SUPPLY VARIABLES */
+static int8_t supply_a = 1; // supply state of leg a (should be -1, 0 or 1)
+static int8_t supply_b = 1; // supply state of leg b (should be -1, 0 or 1)
+static int8_t supply_c = 1; // supply state of leg c (should be -1, 0 or 1)
+
+static bool auto_commute = false; // Automatically commute leg states based on Hall sensor sectors
+
+// Auto commute supply mapping: [🏗️ TO BE MODIFIED!]
+// (only needed for the *2nd part of the lab*, when using the mode "auto_commute=true")
+// used to set supply_x = supply_map_x[motor_angle_sector], with motor_angle_sector = 0...5
+const int8_t SUPPLY_MAP_A[] = {+1, +1, +1, +1, +1, +1}; // supply state of leg a, function of motor_angle_sector
+const int8_t SUPPLY_MAP_B[] = { 0,  0,  0,  0,  0,  0}; // supply state of leg b, function of motor_angle_sector
+const int8_t SUPPLY_MAP_C[] = {-1, -1, -1, -1, -1, -1}; // supply state of leg c, function of motor_angle_sector
+
 /* COMMUNICATION AND MEASUREMENT VARIABLES */
 
-uint8_t received_serial_char; // Temporary storage for serial monitor character reception
+/* Motor rotor position (Hall effect sensor) */
 
-/* Measurement variables */
+// Raw sensor measurements
+#define HALL1 PC6 // Hall sensor 1 pin
+#define HALL2 PC7 // Hall sensor 2 pin
+#define HALL3 PD2 // Hall sensor 3 pin
+static uint8_t Hall1_value; // Hall sensor 1 value
+static uint8_t Hall2_value; // Hall sensor 2 value
+static uint8_t Hall3_value; // Hall sensor 3 value
+
+static uint8_t motor_angle_index; // Hall sensors index value (bitwise concatenation H1*2^0 + H2*2^1 + H3*2^2)
+
+// Sector mapping: angle_index → angle_sector [🏗️ TO BE MODIFIED!]
+const int8_t HALL_SECTOR[] = {-1, 0, 1, 2, 3, 4, 5, -1}; // index to sector conversion look-up-table (1st and last value illegal)
+static int8_t motor_angle_sector = HALL_SECTOR[motor_angle_index]; // motor angle, expressed as a 60° sector in 0,...,5
+const char* SECTOR_STRING[] = {"→","↗","↖","←","↙","↘"}; // visual display of sectors
+
+/* Other measurement variables */
 
 // DC side variables
 static float32_t V_dc; // DC bus voltage (V)
@@ -106,19 +124,12 @@ static LowPassFirstOrderFilter vdc_filter = controlLibFactory.lowpassfilter(T_co
 static float32_t V_dc_filt; // DC bus voltage, lowpass filtered (V)
 static float32_t inv_V_dc_filt; // 1/Vdc, with a 1/V_DC_MIN bound
 
-// Motor rotor position (Hall effect sensor)
-#define HALL1 PC6 // Hall sensor 1 pin
-#define HALL2 PC7 // Hall sensor 2 pin
-#define HALL3 PD2 // Hall sensor 3 pin
-static uint8_t Hall1_value; // Hall sensor 1 value
-static uint8_t Hall2_value; // Hall sensor 2 value
-static uint8_t Hall3_value; // Hall sensor 3 value
+/* Communication variables */
 
-static uint8_t motor_angle_index; // Hall sensors index value (bitwise concatenation H1*2^0 + H2*2^1 + H3*2^2)
-// HALL_SECTOR mapping TO BE MODIFIED!
-const int8_t HALL_SECTOR[] = {-1, 0, 1, 2, 3, 4, 5, -1}; // index to sector conversion look-up-table (1st and last value illegal)
-static int8_t motor_angle_sector = HALL_SECTOR[motor_angle_index]; // motor angle, expressed as a 60° sector in 0,...,5
-const char* SECTOR_STRING[] = {"→","↗","↖","←","↙","↘"};
+uint8_t received_serial_char; // Temporary storage for serial monitor character reception
+
+const uint8_t PGPIO=41; // Pin used as GPIO (e.g. for external scope trigger, Pin 41=PB10)
+
 
 /* -------------- SETUP FUNCTION -------------------------------*/
 
@@ -249,12 +260,12 @@ void status_display_task()
 	printk("s_abc=(%+d,%+d,%+d)", supply_a, supply_b, supply_c);
 	printk("| ");
 	// Display measurements
-	printk("Vdc %5.2f V, ", (double) V_dc);
-	printk("Idc %4.2f A, ", (double) I_dc);
+	printk("Vdc %4.1f V, ", (double) V_dc);
+	printk("Idc %+3.1f A, ", (double) I_dc);
 	printk("| ");
 	// Hall effect sensor:
-	printk("M∠  H321%d%d%d = i%d, ", Hall3_value, Hall2_value, Hall1_value, motor_angle_index);
-	printk("s%d %s", motor_angle_sector,
+	printk("M∠ H321=%d%d%d, idx=%d, ", Hall3_value, Hall2_value, Hall1_value, motor_angle_index);
+	printk("sec=%d %s", motor_angle_sector,
 		   motor_angle_sector>=0 ? SECTOR_STRING[motor_angle_sector] : "X");
 	printk("\n");
 	task.suspendBackgroundMs(200);
@@ -353,10 +364,10 @@ inline void compute_duties()
 	}
 
 	if (auto_commute) { // Automatically commute leg states based on Hall sensor sectors
-		supply_a = supply_map_a[motor_angle_sector];
-		supply_b = supply_map_b[motor_angle_sector];
-		supply_c = supply_map_c[motor_angle_sector];
-	}
+		supply_a = SUPPLY_MAP_A[motor_angle_sector];
+		supply_b = SUPPLY_MAP_B[motor_angle_sector];
+		supply_c = SUPPLY_MAP_C[motor_angle_sector];
+	} // (else supply_x variables manually set from terminal in user_interface_task())
 
 	duty_a = voltage_to_duty(Vi_ref * supply_a, inv_V_dc_filt);
 	duty_b = voltage_to_duty(Vi_ref * supply_b, inv_V_dc_filt);

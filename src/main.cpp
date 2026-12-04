@@ -60,7 +60,8 @@ static const float32_t T_control = 100e-6F; // Control task period (s)
 static const uint32_t T_control_micro = (uint32_t)(T_control * 1.e6F); // Control task period (integer number of µs)
 
 /* BOARD POWER CONVERSION STATE VARIABLES */
-static bool power_enable = false; // Power conversion state of the leg (PWM activation state)
+static bool power_enable = false; // Power conversion state of the legs (PWM activation state)
+static bool power_a = false, power_b = false, power_c = false; // Power conversion state of each leg (for "120° supply")
 static float32_t duty_a, duty_b, duty_c; // three-phase PWM duty cycle (phases a, b, c)
 
 float32_t Vi_ref = 0.0; // Inverter voltage amplitude reference (V)
@@ -380,6 +381,30 @@ inline void apply_duties()
 	shield.power.setDutyCycle(LEG1, duty_a);
 	shield.power.setDutyCycle(LEG2, duty_b);
 	shield.power.setDutyCycle(LEG3, duty_c);
+
+	/* Turn on/off specific legs for 120° motor phase supply */
+	if (supply_a == 0 && power_a) {
+		power_a = false;
+		shield.power.stop(LEG1);
+	} else if (supply_a != 0 && !power_a)  {
+		power_a = true;
+		shield.power.start(LEG1);
+	}
+	if (supply_b == 0 && power_b) {
+		power_b = false;
+		shield.power.stop(LEG2);
+	} else if (supply_b != 0 && !power_b)  {
+		power_b = true;
+		shield.power.start(LEG2);
+	}
+	if (supply_c == 0 && power_c) {
+		power_c = false;
+		shield.power.stop(LEG3);
+	} else if (supply_c != 0 && !power_c)  {
+		power_c = true;
+		shield.power.start(LEG3);
+	}
+
 }
 
 /**
